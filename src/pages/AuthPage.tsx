@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { auth } from '../lib/firebase';
 import { ADMIN_GOOGLE_EMAIL, ADMIN_PASSWORD_EMAIL } from '../lib/firestoreRepo';
 import type { AppRoute } from '../types';
 
@@ -92,11 +91,7 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
     navigate({ page: 'dashboard', tab: 'overview' });
   }, [authReady, busy, firebaseUser, isAdmin, loadingData, mode, navigate]);
 
-  const routeAfterSignIn = async (
-    userIsAdmin: boolean,
-    method: 'google' | 'password',
-    attemptedEmail?: string | null,
-  ) => {
+  const routeAfterSignIn = async (userIsAdmin: boolean) => {
     if (mode === 'admin') {
       if (userIsAdmin) {
         consumePostLoginHash();
@@ -104,21 +99,8 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
         navigate({ page: 'admin', tab: 'requests' });
         return;
       }
-      const signedEmail = (attemptedEmail || auth.currentUser?.email || '').trim().toLowerCase();
       await logout();
-      if (method === 'google') {
-        setErrorText(
-          `Continue as Admin with Google is locked strictly to ${ADMIN_GOOGLE_EMAIL}. Signed out automatically — please use the authorized Google Admin account.`,
-        );
-      } else if (signedEmail && signedEmail === ADMIN_PASSWORD_EMAIL.toLowerCase()) {
-        setErrorText(
-          `Your locked Admin User ID (${ADMIN_PASSWORD_EMAIL}) is not verified yet in Firebase Authentication. Signed out automatically — please verify its email address before accessing the Admin Panel.`,
-        );
-      } else {
-        setErrorText(
-          `Admin User ID & Password Login is locked strictly to ${ADMIN_PASSWORD_EMAIL}. Signed out automatically — please use the User Login tab for regular accounts.`,
-        );
-      }
+      setErrorText('Invalid admin credentials. Please try again.');
       return;
     }
     showToast('Signed in successfully!', 'success');
@@ -140,7 +122,7 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
       setErrorText(res.message || 'Google sign-in failed.');
       return;
     }
-    await routeAfterSignIn(Boolean(res.isAdmin), 'google', auth.currentUser?.email);
+    await routeAfterSignIn(Boolean(res.isAdmin));
     setBusy(false);
   };
 
@@ -155,19 +137,9 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
       return;
     }
 
-    if (mode === 'admin') {
-      if (normalizedEmail === ADMIN_GOOGLE_EMAIL.toLowerCase()) {
-        setErrorText(
-          `${ADMIN_GOOGLE_EMAIL} is locked to Google Admin sign-in. Please click "Continue as Admin with Google" above.`,
-        );
-        return;
-      }
-      if (normalizedEmail !== ADMIN_PASSWORD_EMAIL.toLowerCase()) {
-        setErrorText(
-          `Admin User ID & Password Login is locked strictly to ${ADMIN_PASSWORD_EMAIL}. Please use the User Login tab for regular accounts.`,
-        );
-        return;
-      }
+    if (mode === 'admin' && normalizedEmail !== ADMIN_PASSWORD_EMAIL.toLowerCase()) {
+      setErrorText('Invalid admin credentials. Please try again.');
+      return;
     }
 
     if (
@@ -175,7 +147,7 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
       (normalizedEmail === ADMIN_GOOGLE_EMAIL.toLowerCase() ||
         normalizedEmail === ADMIN_PASSWORD_EMAIL.toLowerCase())
     ) {
-      setErrorText('This email address is reserved for Admin login and cannot be registered here.');
+      setErrorText('Unable to register with this email address.');
       return;
     }
 
@@ -217,7 +189,7 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
 
     const res = await loginWithEmail(email, password);
     if (res.ok) {
-      await routeAfterSignIn(Boolean(res.isAdmin), 'password', normalizedEmail);
+      await routeAfterSignIn(Boolean(res.isAdmin));
       setBusy(false);
     } else {
       setBusy(false);
