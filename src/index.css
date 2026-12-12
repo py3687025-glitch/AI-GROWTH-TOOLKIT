@@ -1,0 +1,109 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html {
+    max-width: 100%;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  img, video, canvas {
+    max-width: 100%;
+  }
+
+  button, a, select, input, textarea {
+    touch-action: manipulation;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+@keyframes rainbow-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.rainbow-developer-credit {
+  background: linear-gradient(
+    90deg,
+    #ef4444,
+    #f97316,
+    #eab308,
+    #22c55e,
+    #06b6d4,
+    #3b82f6,
+    #8b5cf6,
+    #ec4899,
+    #ef4444
+  );
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: rainbow-flow 6s linear infinite;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.rainbow-gradient-bg {
+  background: linear-gradient(
+    120deg,
+    #6366f1,
+    #8b5cf6,
+    #ec4899,
+    #f97316,
+    #eab308,
+    #10b981,
+    #06b6d4,
+    #3b82f6
+  );
+  background-size: 250% 250%;
+  animation: rainbow-flow 10s ease infinite;
+}
+
+.rainbow-border-glow {
+  position: relative;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.defer-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 520px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rainbow-developer-credit,
+  .rainbow-gradient-bg {
+    animation: none;
+  }
+}

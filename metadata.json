@@ -1,0 +1,6 @@
+{
+  "name": "AI Website & Business Growth Toolkit",
+  "description": "A complete AI SaaS platform with 50 specialized writing, SEO, social media, business strategy, and marketing growth tools.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

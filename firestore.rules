@@ -1,0 +1,394 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && (
+          (request.auth.token.firebase.sign_in_provider == 'google.com'
+            && request.auth.token.email.lower() == 'abhishekkryadav0595@gmail.com')
+          || (request.auth.token.firebase.sign_in_provider == 'password'
+            && request.auth.token.email.lower() == 'narendramodi91@gmail.com')
+        );
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 80));
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'plan', 'billingCycle',
+          'dailyLimit', 'dailyUsed', 'lastUsageDate', 'totalGenerations',
+          'preferredLanguage', 'theme', 'favoriteToolIds', 'recentToolIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'plan', 'billingCycle',
+          'dailyLimit', 'dailyUsed', 'lastUsageDate', 'totalGenerations',
+          'preferredLanguage', 'theme', 'favoriteToolIds', 'recentToolIds',
+          'isSuspended', 'lastLoginAt', 'lastLogoutAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.plan in ['free', 'pro', 'business']
+        && data.billingCycle in ['monthly', 'yearly']
+        && data.dailyLimit is int && data.dailyLimit >= 1 && data.dailyLimit <= 100000
+        && data.dailyUsed is int && data.dailyUsed >= 0 && data.dailyUsed <= 100000
+        && isValidDateString(data.lastUsageDate)
+        && data.totalGenerations is int && data.totalGenerations >= 0 && data.totalGenerations <= 1000000
+        && data.preferredLanguage in ['en', 'hi']
+        && data.theme in ['light', 'dark']
+        && isValidStringList(data.favoriteToolIds, 50)
+        && isValidStringList(data.recentToolIds, 20)
+        && (!('isSuspended' in data) || data.isSuspended is bool)
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && (!('lastLogoutAt' in data) || data.lastLogoutAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGenerationItem(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'toolId', 'toolName', 'category', 'promptSummary',
+          'output', 'tone', 'language', 'isSaved', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'toolId', 'toolName', 'category', 'promptSummary',
+          'output', 'tone', 'language', 'isSaved', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.toolId) && data.toolId.size() <= 80
+        && data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.promptSummary is string && data.promptSummary.size() >= 1 && data.promptSummary.size() <= 1000
+        && data.output is string && data.output.size() >= 1 && data.output.size() <= 50000
+        && data.tone is string && data.tone.size() >= 1 && data.tone.size() <= 60
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 50
+        && data.isSaved is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedProject(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'title', 'description', 'category', 'content', 'toolId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'title', 'description', 'category', 'content', 'toolId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.description is string && data.description.size() <= 1000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 50000
+        && isValidId(data.toolId) && data.toolId.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionRequest(data) {
+      return data.keys().hasAll([
+          'userId', 'userName', 'userEmail', 'requestedPlan',
+          'billingCycle', 'referenceNote', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'userName', 'userEmail', 'requestedPlan',
+          'billingCycle', 'referenceNote', 'status', 'adminNote', 'reviewedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200
+        && data.requestedPlan in ['pro', 'business']
+        && data.billingCycle in ['monthly', 'yearly']
+        && data.referenceNote is string && data.referenceNote.size() >= 2 && data.referenceNote.size() <= 500
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthLog(data) {
+      return data.keys().hasAll(['userId', 'userName', 'userEmail', 'action', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'userName', 'userEmail', 'action', 'createdAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200
+        && data.action in ['login', 'logout']
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidGlobalSettings(data) {
+      return data.keys().hasAll([
+          'freeDailyLimit', 'proDailyLimit', 'businessDailyLimit',
+          'disabledToolIds', 'allowGuestAccess', 'maintenanceMode', 'announcement', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'freeDailyLimit', 'proDailyLimit', 'businessDailyLimit',
+          'disabledToolIds', 'allowGuestAccess', 'maintenanceMode', 'announcement',
+          'upiId', 'upiPayeeName', 'upiNote',
+          'proMonthlyInr', 'proYearlyInr', 'businessMonthlyInr', 'businessYearlyInr',
+          'upiEnabledApps', 'upiCustomApps',
+          'updatedAt'
+        ])
+        && data.freeDailyLimit is int && data.freeDailyLimit >= 1 && data.freeDailyLimit <= 1000
+        && data.proDailyLimit is int && data.proDailyLimit >= 1 && data.proDailyLimit <= 10000
+        && data.businessDailyLimit is int && data.businessDailyLimit >= 1 && data.businessDailyLimit <= 100000
+        && isValidStringList(data.disabledToolIds, 50)
+        && data.allowGuestAccess is bool
+        && data.maintenanceMode is bool
+        && data.announcement is string && data.announcement.size() <= 300
+        && (!('upiId' in data) || (data.upiId is string && (data.upiId.size() == 0 || (data.upiId.size() <= 120 && data.upiId.matches('^[a-zA-Z0-9._-]{2,100}@[a-zA-Z0-9]{2,40}$')))))
+        && (!('upiPayeeName' in data) || (data.upiPayeeName is string && data.upiPayeeName.size() <= 120))
+        && (!('upiNote' in data) || (data.upiNote is string && data.upiNote.size() <= 140))
+        && (!('proMonthlyInr' in data) || (data.proMonthlyInr is int && data.proMonthlyInr >= 1 && data.proMonthlyInr <= 1000000))
+        && (!('proYearlyInr' in data) || (data.proYearlyInr is int && data.proYearlyInr >= 1 && data.proYearlyInr <= 1000000))
+        && (!('businessMonthlyInr' in data) || (data.businessMonthlyInr is int && data.businessMonthlyInr >= 1 && data.businessMonthlyInr <= 1000000))
+        && (!('businessYearlyInr' in data) || (data.businessYearlyInr is int && data.businessYearlyInr >= 1 && data.businessYearlyInr <= 1000000))
+        && (!('upiEnabledApps' in data) || isValidStringList(data.upiEnabledApps, 12))
+        && (!('upiCustomApps' in data) || isValidStringList(data.upiCustomApps, 10))
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['name', 'email', 'subject', 'message', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'subject', 'message', 'createdAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 200
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 5000
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidNewsletterSubscriber(data) {
+      return data.keys().hasAll(['email', 'createdAt'])
+        && data.keys().hasOnly(['email', 'createdAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 200
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    // Users Collection (PII strictly isolated; plan & suspension locked to Admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!('isSuspended' in incoming()) || incoming().isSuspended == false)
+        && (
+          isAdmin() || (
+            incoming().plan == 'free'
+            && incoming().billingCycle == 'monthly'
+            && incoming().dailyLimit <= 10
+            && incoming().dailyUsed == 0
+            && incoming().totalGenerations == 0
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin full user control (plan verification, quota reset, suspend/unsuspend)
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'plan', 'billingCycle', 'dailyLimit', 'dailyUsed', 'lastUsageDate', 'isSuspended', 'updatedAt'
+          ])) ||
+          // Tier 2: Owner-only safe workspace actions (CANNOT modify plan, billingCycle, dailyLimit, or isSuspended)
+          (isVerifiedOwner(userId) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferredLanguage', 'theme', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['favoriteToolIds', 'recentToolIds', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastLogoutAt', 'updatedAt']) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['dailyUsed', 'lastUsageDate', 'totalGenerations', 'recentToolIds', 'updatedAt'])
+              && incoming().totalGenerations >= existing().totalGenerations
+              && (
+                incoming().lastUsageDate != existing().lastUsageDate ||
+                incoming().dailyUsed >= existing().dailyUsed
+              )
+            )
+          ))
+        );
+
+      allow delete: if isValidId(userId) && (isVerifiedOwner(userId) || isAdmin());
+
+      // Master Gate: Subcollection /generations
+      match /generations/{generationId} {
+        allow get: if isValidId(userId) && isValidId(generationId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && existing().userId == request.auth.uid) || isAdmin());
+
+        allow create: if isValidId(userId) && isValidId(generationId)
+          && isVerifiedOwner(userId)
+          && isValidGenerationItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) && isValidId(generationId)
+          && isVerifiedOwner(userId)
+          && isValidGenerationItem(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isSaved', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isValidId(userId) && isValidId(generationId) && (isVerifiedOwner(userId) || isAdmin());
+      }
+
+      // Master Gate: Subcollection /projects
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && existing().userId == request.auth.uid) || isAdmin());
+
+        allow create: if isValidId(userId) && isValidId(projectId)
+          && isVerifiedOwner(userId)
+          && isValidSavedProject(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) && isValidId(projectId)
+          && isVerifiedOwner(userId)
+          && isValidSavedProject(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'content', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isValidId(userId) && isValidId(projectId) && (isVerifiedOwner(userId) || isAdmin());
+      }
+    }
+
+    // Subscription Upgrade Verification Requests (Admin-only approval)
+    match /subscriptionRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidSubscriptionRequest(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && !('adminNote' in incoming())
+        && !('reviewedBy' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Terminal State Locking: only pending requests can be approved/rejected (by Admin)
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidSubscriptionRequest(incoming())
+        && existing().status == 'pending'
+        && incoming().userId == existing().userId
+        && incoming().requestedPlan == existing().requestedPlan
+        && incoming().billingCycle == existing().billingCycle
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().status in ['approved', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'updatedAt']);
+
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // Login & Logout Audit Logs (Append-only for signed-in user; read-only for Admin)
+    match /authLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isVerified() && isValidAuthLog(incoming());
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // Global Platform Settings (Readable so quotas/disabled tools apply; writable only by Admin)
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'global';
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && settingId == 'global' && isAdmin() && isValidGlobalSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Public Contact Messages (create-only for visitors, read/delete for admin)
+    match /contactMessages/{messageId} {
+      allow get, list, delete: if isAdmin();
+      allow update: if false;
+      allow create: if isValidId(messageId) && isValidContactMessage(incoming());
+    }
+
+    // Newsletter Subscribers (create-only for visitors, read/delete for admin)
+    match /newsletterSubscribers/{subscriberId} {
+      allow get, list, delete: if isAdmin();
+      allow update: if false;
+      allow create: if isValidId(subscriberId) && isValidNewsletterSubscriber(incoming());
+    }
+
+    // Admins Collection (Locked: single fixed administrator email policy — no additional admins permitted)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list, create, update, delete: if false;
+    }
+  }
+}
