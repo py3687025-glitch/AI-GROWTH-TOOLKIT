@@ -10,6 +10,7 @@ setPersistence(auth, browserLocalPersistence).catch(() => {
   // Ignore persistence errors in restricted browser privacy contexts.
 });
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',

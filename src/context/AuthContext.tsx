@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
+  getRedirectResult,
   linkWithCredential,
   onAuthStateChanged,
   reauthenticateWithCredential,
@@ -9,9 +10,11 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
+  type IdTokenResult,
   type User,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
@@ -49,8 +52,10 @@ import type {
 
 interface AuthResult {
   ok: boolean;
+  code?: string;
   message?: string;
   isAdmin?: boolean;
+  needsEmailVerification?: boolean;
 }
 
 interface AuthContextValue {
@@ -78,6 +83,7 @@ interface AuthContextValue {
   requestPasswordReset: (email: string) => Promise<AuthResult>;
   changePassword: (newPassword: string, currentPassword?: string) => Promise<AuthResult>;
   resendVerification: () => Promise<AuthResult>;
+  refreshAuthSession: () => Promise<AuthResult>;
   logout: () => Promise<void>;
   updateProfileInfo: (displayName: string, photoURL?: string) => Promise<void>;
   toggleFavoriteTool: (toolId: string) => Promise<void>;
@@ -132,16 +138,50 @@ function readGuestDailyCount(): number {
   }
 }
 
-function mapFirebaseAuthError(err: unknown): string {
+function mapFirebaseAuthError(err: unknown, context: 'google' | 'email' = 'email'): string {
   const code = (err as { code?: string })?.code || '';
   if (code === 'auth/popup-closed-by-user') return 'Sign-in popup was closed before completing.';
-  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+  if (code === 'auth/cancelled-popup-request') {
+    return 'Another sign-in popup is already open. Please complete or close it and try again.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This website domain is not yet allowed in Firebase Authentication Authorized domains.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while signing in. Please check your internet connection and try again.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a minute and try again.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'This account has been disabled.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account already exists with this email using a different sign-in method.';
+  }
+  if (
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    code === 'auth/web-storage-unsupported'
+  ) {
+    return 'Browser storage or popup sign-in is blocked in this view. Please open the site directly in a full browser tab with cookies and popups enabled.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    code === 'auth/invalid-email'
+  ) {
     return 'Invalid email or password. Please check your credentials and try again.';
   }
   if (code === 'auth/email-already-in-use') return 'An account with this email already exists.';
   if (code === 'auth/weak-password') return 'Password must be at least 6 characters long.';
   if (code === 'auth/operation-not-allowed') {
-    return 'Email/Password sign-in is not yet enabled in your Firebase Console (Authentication > Sign-in method). Please use Continue with Google or enable Email/Password in Firebase Console.';
+    return context === 'google'
+      ? 'Google sign-in is not yet enabled in Firebase Console (Authentication > Sign-in method).'
+      : 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication > Sign-in method).';
   }
   if (code === 'auth/requires-recent-login') {
     return 'For security, please sign out and sign back in before changing your password.';
@@ -149,13 +189,37 @@ function mapFirebaseAuthError(err: unknown): string {
   return err instanceof Error ? err.message : 'Authentication request failed.';
 }
 
-async function getUserSignInProvider(user: User): Promise<string | null> {
+async function extractUserIdentity(
+  user: User,
+  fallbackProvider?: string | null,
+  forceRefresh = false,
+): Promise<{
+  email: string | null;
+  emailVerified: boolean;
+  signInProvider: string | null;
+}> {
+  let tokenResult: IdTokenResult | null = null;
   try {
-    const tokenResult = await user.getIdTokenResult();
-    return tokenResult.signInProvider ?? null;
+    tokenResult = await user.getIdTokenResult(forceRefresh);
   } catch {
-    return user.providerData[0]?.providerId ?? null;
+    // Fall back to user object and providerData when token inspection fails transiently.
   }
+  const claimEmail =
+    typeof tokenResult?.claims?.email === 'string' ? tokenResult.claims.email : null;
+  const providerEmail =
+    user.providerData.find((p) => typeof p.email === 'string' && p.email.trim().length > 0)
+      ?.email ?? null;
+  const email = user.email || claimEmail || providerEmail;
+  const emailVerified = Boolean(
+    user.emailVerified || tokenResult?.claims?.email_verified === true,
+  );
+  const signInProvider =
+    tokenResult?.signInProvider ||
+    fallbackProvider ||
+    user.providerData[0]?.providerId ||
+    null;
+
+  return { email, emailVerified, signInProvider };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -248,12 +312,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loadAuthenticatedWorkspace = useCallback(async (user: User, recordLoginIfNew: boolean) => {
-    if (!user.emailVerified) {
+    const identity = await extractUserIdentity(user);
+    const resolvedEmail = identity.email || '';
+
+    if (!identity.emailVerified) {
       setIsAdmin(false);
       setProfile({
         uid: user.uid,
-        displayName: user.displayName || user.email?.split('@')[0] || 'Creator',
-        email: user.email || '',
+        displayName: user.displayName || resolvedEmail.split('@')[0] || 'Creator',
+        email: resolvedEmail,
         photoURL: user.photoURL || undefined,
         plan: 'free',
         billingCycle: 'monthly',
@@ -275,18 +342,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     setLoadingData(true);
     try {
-      const signInProvider = await getUserSignInProvider(user);
-      const [prof, adminFlag] = await Promise.all([
-        ensureUserProfile({
-          uid: user.uid,
-          displayName: user.displayName || user.email?.split('@')[0] || 'Creator',
-          email: user.email || 'user@example.com',
-          photoURL: user.photoURL || undefined,
-        }),
-        checkIsAdminUser(user.uid, user.email, user.emailVerified, signInProvider),
-      ]);
-
+      const adminFlag = await checkIsAdminUser(
+        user.uid,
+        identity.email,
+        identity.emailVerified,
+        identity.signInProvider,
+      );
       setIsAdmin(adminFlag);
+
+      const prof = await ensureUserProfile({
+        uid: user.uid,
+        displayName: user.displayName || resolvedEmail.split('@')[0] || 'Creator',
+        email: resolvedEmail || 'user@example.com',
+        photoURL: user.photoURL || undefined,
+      });
+
       setProfile(prof);
 
       if (prof.theme === 'dark' || prof.theme === 'light') {
@@ -335,6 +405,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [guestFavorites, guestRecents, language, theme]);
 
   useEffect(() => {
+    getRedirectResult(auth).catch(() => {
+      // Ignore transient redirect recovery errors; onAuthStateChanged handles active sessions.
+    });
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       try {
@@ -350,18 +423,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         console.error('Failed to initialize authenticated workspace:', err);
         if (user) {
-          const signInProvider = await getUserSignInProvider(user);
+          const identity = await extractUserIdentity(user);
           const fallbackAdmin = await checkIsAdminUser(
             user.uid,
-            user.email,
-            user.emailVerified,
-            signInProvider,
+            identity.email,
+            identity.emailVerified,
+            identity.signInProvider,
           );
           setIsAdmin(fallbackAdmin);
           setProfile({
             uid: user.uid,
-            displayName: user.displayName || user.email?.split('@')[0] || 'Creator',
-            email: user.email || '',
+            displayName: user.displayName || identity.email?.split('@')[0] || 'Creator',
+            email: identity.email || '',
             photoURL: user.photoURL || undefined,
             plan: 'free',
             billingCycle: 'monthly',
@@ -419,32 +492,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithGoogle = useCallback(async (): Promise<AuthResult> => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      const signInProvider = await getUserSignInProvider(cred.user);
+      const identity = await extractUserIdentity(cred.user, cred.providerId || 'google.com', true);
       const adminFlag = await checkIsAdminUser(
         cred.user.uid,
-        cred.user.email,
-        cred.user.emailVerified,
-        signInProvider,
+        identity.email,
+        identity.emailVerified,
+        identity.signInProvider,
       );
-      return { ok: true, isAdmin: adminFlag };
+      setFirebaseUser(cred.user);
+      setIsAdmin(adminFlag);
+      setAuthReady(true);
+      return {
+        ok: true,
+        isAdmin: adminFlag,
+        needsEmailVerification: !identity.emailVerified,
+      };
     } catch (err) {
-      return { ok: false, message: mapFirebaseAuthError(err) };
+      const code = (err as { code?: string })?.code || '';
+      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
+      if (
+        isTopWindow &&
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          if (window.location.hash.startsWith('#/auth/admin')) {
+            sessionStorage.setItem('ai_toolkit_admin_redirect', '1');
+          }
+        } catch {
+          // Ignore storage restrictions.
+        }
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return { ok: false, code, message: 'Redirecting to Google Sign-In...' };
+        } catch (redirectErr) {
+          return {
+            ok: false,
+            code: (redirectErr as { code?: string })?.code,
+            message: mapFirebaseAuthError(redirectErr, 'google'),
+          };
+        }
+      }
+      return {
+        ok: false,
+        code,
+        message: mapFirebaseAuthError(err, 'google'),
+      };
     }
   }, []);
 
   const loginWithEmail = useCallback(async (email: string, password: string): Promise<AuthResult> => {
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      const signInProvider = await getUserSignInProvider(cred.user);
+      await cred.user.reload().catch(() => {});
+      const identity = await extractUserIdentity(cred.user, cred.providerId || 'password', true);
       const adminFlag = await checkIsAdminUser(
         cred.user.uid,
-        cred.user.email,
-        cred.user.emailVerified,
-        signInProvider,
+        identity.email,
+        identity.emailVerified,
+        identity.signInProvider,
       );
-      return { ok: true, isAdmin: adminFlag };
+      setFirebaseUser(cred.user);
+      setIsAdmin(adminFlag);
+      setAuthReady(true);
+      return {
+        ok: true,
+        isAdmin: adminFlag,
+        needsEmailVerification: !identity.emailVerified,
+      };
     } catch (err) {
-      return { ok: false, message: mapFirebaseAuthError(err) };
+      return {
+        ok: false,
+        code: (err as { code?: string })?.code,
+        message: mapFirebaseAuthError(err, 'email'),
+      };
     }
   }, []);
 
@@ -526,16 +646,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshAuthSession = useCallback(async (): Promise<AuthResult> => {
+    const user = auth.currentUser;
+    if (!user) {
+      return { ok: false, message: 'Please sign in again to continue.' };
+    }
+    try {
+      await user.reload();
+      const identity = await extractUserIdentity(user, undefined, true);
+      const adminFlag = await checkIsAdminUser(
+        user.uid,
+        identity.email,
+        identity.emailVerified,
+        identity.signInProvider,
+      );
+      setFirebaseUser(user);
+      setIsAdmin(adminFlag);
+      if (identity.emailVerified) {
+        await loadAuthenticatedWorkspace(user, true);
+      }
+      return {
+        ok: true,
+        isAdmin: adminFlag,
+        needsEmailVerification: !identity.emailVerified,
+      };
+    } catch (err) {
+      return { ok: false, message: mapFirebaseAuthError(err) };
+    }
+  }, [loadAuthenticatedWorkspace]);
+
   const logout = useCallback(async () => {
     const user = firebaseUserRef.current || auth.currentUser;
     const prof = profileRef.current;
     if (user && user.emailVerified) {
-      await recordAuthActivity({
-        uid: user.uid,
-        userName: prof?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator',
-        userEmail: prof?.email || user.email || 'user@example.com',
-        action: 'logout',
-      }).catch(() => {});
+      await Promise.race([
+        recordAuthActivity({
+          uid: user.uid,
+          userName: prof?.displayName || user.displayName || user.email?.split('@')[0] || 'Creator',
+          userEmail: prof?.email || user.email || 'user@example.com',
+          action: 'logout',
+        }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
     }
     try {
       sessionStorage.removeItem(SS_LOGGED_UID_KEY);
@@ -551,7 +703,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage errors.
     }
-    await signOut(auth);
+    try {
+      await signOut(auth);
+    } finally {
+      setIsAdmin(false);
+      setProfile(null);
+      setFirebaseUser(null);
+    }
   }, []);
 
   const updateProfileInfo = useCallback(
@@ -752,6 +910,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         requestPasswordReset,
         changePassword,
         resendVerification,
+        refreshAuthSession,
         logout,
         updateProfileInfo,
         toggleFavoriteTool,

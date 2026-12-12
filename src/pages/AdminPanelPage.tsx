@@ -90,6 +90,7 @@ export function AdminPanelPage({ initialTab = 'requests', navigate }: AdminPanel
     authReady,
     firebaseUser,
     isAdmin,
+    loadingData,
     globalSettings,
     refreshGlobalSettings,
     logout,
@@ -220,7 +221,7 @@ export function AdminPanelPage({ initialTab = 'requests', navigate }: AdminPanel
     );
   }, [toolSearch]);
 
-  if (!authReady) {
+  if (!authReady || (firebaseUser && loadingData && !isAdmin)) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center">
         <Loader2 className="h-7 w-7 animate-spin text-violet-600" />

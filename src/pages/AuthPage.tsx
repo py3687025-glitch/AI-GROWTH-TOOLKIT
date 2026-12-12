@@ -57,6 +57,8 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
     loginWithEmail,
     registerWithEmail,
     requestPasswordReset,
+    resendVerification,
+    refreshAuthSession,
     logout,
   } = useAuth();
   const { showToast } = useToast();
@@ -69,17 +71,39 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [infoText, setInfoText] = useState<string | null>(null);
+  const [needsAdminVerification, setNeedsAdminVerification] = useState(false);
 
   useEffect(() => {
     setMode(initialMode);
+    setNeedsAdminVerification(false);
   }, [initialMode]);
 
   useEffect(() => {
     if (!authReady || !firebaseUser || busy || loadingData) return;
     if (mode === 'admin') {
       if (isAdmin) {
+        try {
+          sessionStorage.removeItem('ai_toolkit_admin_redirect');
+        } catch {
+          // Ignore storage restrictions.
+        }
         consumePostLoginHash();
         navigate({ page: 'admin', tab: 'requests' });
+        return;
+      }
+      let fromAdminRedirect = false;
+      try {
+        fromAdminRedirect = sessionStorage.getItem('ai_toolkit_admin_redirect') === '1';
+        if (fromAdminRedirect) {
+          sessionStorage.removeItem('ai_toolkit_admin_redirect');
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
+      if (fromAdminRedirect) {
+        void logout().then(() => {
+          setErrorText('Invalid admin credentials. Please try again.');
+        });
       }
       return;
     }
@@ -89,17 +113,26 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
       return;
     }
     navigate({ page: 'dashboard', tab: 'overview' });
-  }, [authReady, busy, firebaseUser, isAdmin, loadingData, mode, navigate]);
+  }, [authReady, busy, firebaseUser, isAdmin, loadingData, logout, mode, navigate]);
 
-  const routeAfterSignIn = async (userIsAdmin: boolean) => {
+  const routeAfterSignIn = async (userIsAdmin: boolean, needsEmailVerification = false) => {
     if (mode === 'admin') {
       if (userIsAdmin) {
+        setNeedsAdminVerification(false);
         consumePostLoginHash();
         showToast('Welcome Admin! Full control panel unlocked.', 'success');
         navigate({ page: 'admin', tab: 'requests' });
         return;
       }
+      if (needsEmailVerification) {
+        setNeedsAdminVerification(true);
+        setErrorText(
+          'Your Admin email is not yet verified in Firebase Authentication. Click "Send Verification Email" below, open the link in your inbox, then click "I Verified — Continue".',
+        );
+        return;
+      }
       await logout();
+      setNeedsAdminVerification(false);
       setErrorText('Invalid admin credentials. Please try again.');
       return;
     }
@@ -116,20 +149,26 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
     setBusy(true);
     setErrorText(null);
     setInfoText(null);
-    const res = await signInWithGoogle();
-    if (!res.ok) {
+    setNeedsAdminVerification(false);
+    try {
+      const res = await signInWithGoogle();
+      if (!res.ok) {
+        setErrorText(res.message || 'Google sign-in failed.');
+        return;
+      }
+      await routeAfterSignIn(Boolean(res.isAdmin), Boolean(res.needsEmailVerification));
+    } catch {
+      setErrorText('Google sign-in failed. Please try again.');
+    } finally {
       setBusy(false);
-      setErrorText(res.message || 'Google sign-in failed.');
-      return;
     }
-    await routeAfterSignIn(Boolean(res.isAdmin));
-    setBusy(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorText(null);
     setInfoText(null);
+    setNeedsAdminVerification(false);
 
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail) {
@@ -152,54 +191,113 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
     }
 
     setBusy(true);
-    if (mode === 'forgot') {
-      const res = await requestPasswordReset(email);
-      setBusy(false);
-      if (res.ok) {
-        setInfoText(res.message || 'Password reset email sent.');
-        showToast('Password reset email sent.', 'success');
-      } else {
-        setErrorText(res.message || 'Failed to send password reset email.');
-      }
-      return;
-    }
-
-    if (password.length < 6) {
-      setBusy(false);
-      setErrorText('Password must be at least 6 characters.');
-      return;
-    }
-
-    if (mode === 'register') {
-      if (!name.trim()) {
-        setBusy(false);
-        setErrorText('Please enter your full name.');
+    try {
+      if (mode === 'forgot') {
+        const res = await requestPasswordReset(email);
+        if (res.ok) {
+          setInfoText(res.message || 'Password reset email sent.');
+          showToast('Password reset email sent.', 'success');
+        } else {
+          setErrorText(res.message || 'Failed to send password reset email.');
+        }
         return;
       }
-      const res = await registerWithEmail(name, email, password);
-      setBusy(false);
-      if (res.ok) {
-        setInfoText(res.message || 'Account created.');
-        showToast('Account created!', 'success');
-      } else {
-        setErrorText(res.message || 'Registration failed.');
-      }
-      return;
-    }
 
-    const res = await loginWithEmail(email, password);
-    if (res.ok) {
-      await routeAfterSignIn(Boolean(res.isAdmin));
+      if (password.length < 6) {
+        setErrorText('Password must be at least 6 characters.');
+        return;
+      }
+
+      if (mode === 'register') {
+        if (!name.trim()) {
+          setErrorText('Please enter your full name.');
+          return;
+        }
+        const res = await registerWithEmail(name, email, password);
+        if (res.ok) {
+          setInfoText(res.message || 'Account created.');
+          showToast('Account created!', 'success');
+        } else {
+          setErrorText(res.message || 'Registration failed.');
+        }
+        return;
+      }
+
+      const res = await loginWithEmail(email, password);
+      if (res.ok) {
+        await routeAfterSignIn(Boolean(res.isAdmin), Boolean(res.needsEmailVerification));
+      } else if (
+        mode === 'admin' &&
+        (res.code === 'auth/invalid-credential' ||
+          res.code === 'auth/wrong-password' ||
+          res.code === 'auth/user-not-found' ||
+          res.code === 'auth/invalid-email')
+      ) {
+        setErrorText('Invalid admin credentials. Please try again.');
+      } else {
+        setErrorText(res.message || 'Sign-in failed.');
+      }
+    } catch {
+      setErrorText(
+        mode === 'admin'
+          ? 'Invalid admin credentials. Please try again.'
+          : 'Sign-in failed. Please try again.',
+      );
+    } finally {
       setBusy(false);
-    } else {
+    }
+  };
+
+  const handleSendAdminVerification = async () => {
+    setBusy(true);
+    setErrorText(null);
+    setInfoText(null);
+    try {
+      const res = await resendVerification();
+      if (res.ok) {
+        setInfoText(
+          'Verification email sent! Open the link in your inbox, then click "I Verified — Continue".',
+        );
+        showToast('Verification email sent!', 'success');
+      } else {
+        setErrorText(res.message || 'Could not send verification email.');
+      }
+    } finally {
       setBusy(false);
-      setErrorText(res.message || 'Sign-in failed.');
+    }
+  };
+
+  const handleCheckAdminVerification = async () => {
+    setBusy(true);
+    setErrorText(null);
+    setInfoText(null);
+    try {
+      const res = await refreshAuthSession();
+      if (!res.ok) {
+        setErrorText(res.message || 'Could not refresh verification status.');
+        return;
+      }
+      if (res.isAdmin) {
+        await routeAfterSignIn(true, false);
+        return;
+      }
+      setErrorText(
+        'Email is still not verified yet. Please click the verification link in your inbox first, then try again.',
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
   const isAdminMode = mode === 'admin';
   const signedInAsRegularOnAdmin =
-    authReady && !loadingData && !busy && Boolean(firebaseUser) && !isAdmin && isAdminMode;
+    authReady &&
+    !loadingData &&
+    !busy &&
+    Boolean(firebaseUser) &&
+    !isAdmin &&
+    isAdminMode &&
+    !needsAdminVerification;
 
   return (
     <div className="min-h-[82vh] flex items-center justify-center bg-gradient-to-br from-slate-50 via-violet-50/40 to-cyan-50/40 dark:from-slate-950 dark:via-violet-950/15 dark:to-slate-950 px-4 py-12">
@@ -212,6 +310,7 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
               setMode('login');
               setErrorText(null);
               setInfoText(null);
+              setNeedsAdminVerification(false);
             }}
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition-colors cursor-pointer ${
               !isAdminMode
@@ -228,6 +327,7 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
               setMode('admin');
               setErrorText(null);
               setInfoText(null);
+              setNeedsAdminVerification(false);
             }}
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition-colors cursor-pointer ${
               isAdminMode
@@ -418,14 +518,44 @@ export function AuthPage({ initialMode = 'login', navigate }: AuthPageProps) {
           )}
 
           {errorText && (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
-              {errorText}
+            <div className="rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300 leading-relaxed space-y-2.5">
+              <div>{errorText}</div>
+              {isAdminMode && needsAdminVerification && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleSendAdminVerification}
+                    className="rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-3 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    Send Verification Email
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleCheckAdminVerification}
+                    className="rounded-lg border border-rose-300 dark:border-rose-700 px-3 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    I Verified — Continue
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
           {infoText && (
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed">
-              {infoText}
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed space-y-2">
+              <div>{infoText}</div>
+              {isAdminMode && needsAdminVerification && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleCheckAdminVerification}
+                  className="rounded-lg bg-emerald-700 text-white px-3 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  I Verified — Continue
+                </button>
+              )}
             </div>
           )}
 
