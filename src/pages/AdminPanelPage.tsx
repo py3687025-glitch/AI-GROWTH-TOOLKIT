@@ -1487,19 +1487,15 @@ export function AdminPanelPage({ initialTab = 'requests', navigate }: AdminPanel
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       {hasPasswordProvider
                         ? `Update the login password for ${firebaseUser.email}.`
-                        : `You are signed in via locked Google Admin (${firebaseUser.email}). To use the Email/Password Admin login box, sign in with ${ADMIN_PASSWORD_EMAIL} (managed in Firebase Authentication).`}
+                        : `You are signed in with your locked Google Admin account (${firebaseUser.email}). Set a password below to also sign in using the Admin User ID & Password login box.`}
                     </p>
                     <div className="mt-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 space-y-1">
                       <div>
-                        <span className="font-bold">Locked Google Admin:</span>{' '}
+                        <span className="font-bold">Locked Admin Account (Google &amp; Password):</span>{' '}
                         <span className="font-mono">{ADMIN_GOOGLE_EMAIL}</span>
                       </div>
-                      <div>
-                        <span className="font-bold">Locked Password Admin ID:</span>{' '}
-                        <span className="font-mono">{ADMIN_PASSWORD_EMAIL}</span>
-                      </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Only these locked, verified accounts can access the Admin Control Panel via their assigned sign-in method.
+                        Only this locked, verified account can access the Admin Control Panel via Google or Email/Password sign-in.
                       </div>
                     </div>
                   </div>

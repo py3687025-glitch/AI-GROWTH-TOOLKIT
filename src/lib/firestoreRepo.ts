@@ -32,7 +32,7 @@ import type {
 } from '../types';
 
 export const ADMIN_GOOGLE_EMAIL = 'abhishekkryadav0595@gmail.com';
-export const ADMIN_PASSWORD_EMAIL = 'narendramodi91@gmail.com';
+export const ADMIN_PASSWORD_EMAIL = 'abhishekkryadav0595@gmail.com';
 export const PRIMARY_ADMIN_EMAIL = ADMIN_GOOGLE_EMAIL;
 
 export const PLAN_LIMITS: Record<PlanTier, number> = {
